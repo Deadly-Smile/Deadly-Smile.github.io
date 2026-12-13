@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { navigate, useSearchParams } from "../../../Utils/router";
 import { useKeepAliveActive, useKeepAliveRelease } from "../../../Utils/KeepAlive";
 import { usePersistentState } from "../../../Utils/usePersistentState";
@@ -21,6 +21,7 @@ import { useShuffleQueue } from "./hooks/useShuffleQueue";
 import { useMediaSession } from "./hooks/useMediaSession";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { SEEK_STEP_SECONDS, VOLUME_STEP } from "./shortcuts";
+import { formatTime } from "./utils";
 import { closeAudioGraph } from "./hooks/useVisualizer";
 import UploadButton from "./components/UploadButton";
 import TrackList from "./components/TrackList";
@@ -30,6 +31,8 @@ import PlayerControls from "./components/PlayerControls";
 import Visualizer from "./components/Visualizer";
 import SyncPanel from "./components/SyncPanel";
 import MiniPlayer from "./components/MiniPlayer";
+import PlaybackLog from "./components/PlaybackLog";
+import { logPlayback } from "./playbackLog";
 import styles from "./MusicPlayer.module.css";
 
 const REPEAT_CYCLE = ["off", "all", "one"];
@@ -37,6 +40,10 @@ const REPEAT_CYCLE = ["off", "all", "one"];
 // keydown — so the same kind of media action within this window is dropped.
 const MEDIA_DEDUPE_MS = 500;
 const MEDIA_GROUP = { toggle: "playpause", play: "playpause", pause: "playpause", next: "next", previous: "previous" };
+// "Previous" past this point restarts the current track (as in most players).
+const RESTART_THRESHOLD_SECONDS = 3;
+// Unplayable files in a row before auto-skip gives up (also capped at the queue size).
+const MAX_CONSECUTIVE_SKIPS = 5;
 const TABS = [
   { id: "library", label: "Library" },
   { id: "playlists", label: "Playlists" },
@@ -52,6 +59,7 @@ export default function MusicPlayer() {
   const [searchParams] = useSearchParams();
   // Only honour ?sync= on our own page — while hidden, the URL is someone else's.
   const autoJoinRoomId = (onScreen && searchParams.get("sync")?.toUpperCase()) || null;
+  const showPlaybackLog = onScreen && searchParams.has("debug");
   const [library, dispatch] = useReducer(libraryReducer, initialLibraryState);
   // Volume/shuffle/repeat/last track persist via ./storage; this is just the open tab.
   const [storedTab, setActiveTab] = usePersistentState("tool:music_player:tab", autoJoinRoomId ? "sync" : "library");
@@ -64,27 +72,57 @@ export default function MusicPlayer() {
   const [status, setStatus] = useState(null);
 
   const shuffleQueue = useShuffleQueue();
-  const currentTrack = library.tracks.find((t) => t.id === shuffleQueue.currentId) ?? null;
+  const tracksById = useMemo(() => new Map(library.tracks.map((t) => [t.id, t])), [library.tracks]);
+  const currentTrack = tracksById.get(shuffleQueue.currentId) ?? null;
 
-  // useAudioPlayer keeps onNaturalEnd in a ref, so it can reach goNext
-  // (defined after the player exists) through this one.
-  const goNextRef = useRef(null);
-  const handleNaturalEnd = useCallback(() => goNextRef.current?.(), []);
+  // The player keeps its callbacks in refs; these reach handlers defined
+  // below it (they need `player`) through one more ref.
+  const playerEventsRef = useRef({});
+  const player = useAudioPlayer(currentTrack, {
+    repeatMode,
+    onNaturalEnd: () => playerEventsRef.current.naturalEnd(),
+    onTrackError: (id, streak) => playerEventsRef.current.trackError(id, streak),
+  });
 
-  const player = useAudioPlayer(currentTrack, { repeatMode, onNaturalEnd: handleNaturalEnd });
-
-  const goNext = () => {
-    const result = shuffleQueue.next({ repeatAll: repeatMode === "all" });
-    if (!result) return; // swallowed by the double-press guard
-    if (result.ended) {
-      player.stopAtEnd({ trackChanges: result.id !== currentTrack?.id });
-    } else if (result.id === currentTrack?.id) {
-      // Repeat-all over a one-track queue: same id, so no track switch fires.
-      player.seek(0);
-      player.play();
+  // Every track change goes through player.load() in the same call stack as
+  // the queue change — a click, a media key, or the "ended" event of the last
+  // track. The player must not wait for a re-render to switch tracks: with
+  // the screen off, mobile browsers may never get that far (see useAudioPlayer).
+  // `natural`: the previous track finished (or failed), so keep playing.
+  const goNext = ({ natural = false } = {}) => {
+    const { id, ended } = shuffleQueue.next({ repeatAll: repeatMode === "all" });
+    const track = tracksById.get(id) ?? null;
+    if (ended) {
+      player.stopAtEnd(track);
+      return;
     }
+    if (track) player.load(track, natural ? { autoplay: true } : undefined);
   };
-  goNextRef.current = goNext;
+
+  const goPrevious = () => {
+    if (player.getCurrentTime() > RESTART_THRESHOLD_SECONDS) {
+      player.seek(0);
+      return;
+    }
+    const id = shuffleQueue.previous();
+    const track = id != null ? tracksById.get(id) : null;
+    if (track) player.load(track);
+    else player.seek(0);
+  };
+
+  playerEventsRef.current = {
+    naturalEnd: () => goNext({ natural: true }),
+    trackError: (id, streak) => {
+      const title = tracksById.get(id)?.title || "this track";
+      if (streak >= Math.min(MAX_CONSECUTIVE_SKIPS, shuffleQueue.size())) {
+        player.pause();
+        setStatus({ msg: `Couldn't play "${title}" — this browser can't decode it. Playback stopped.`, type: "err" });
+        return;
+      }
+      setStatus({ msg: `Couldn't play "${title}" — this browser can't decode it. Skipped.`, type: "err" });
+      goNext({ natural: true });
+    },
+  };
 
   const lastMediaRef = useRef({ group: null, at: 0 });
   const unmutedVolumeRef = useRef(null);
@@ -102,7 +140,7 @@ export default function MusicPlayer() {
       case "play": player.play(); break;
       case "pause": player.pause(); break;
       case "next": goNext(); break;
-      case "previous": shuffleQueue.previous(); break;
+      case "previous": goPrevious(); break;
       case "seekBack": player.seek(Math.max(0, player.getCurrentTime() - SEEK_STEP_SECONDS)); break;
       case "seekForward":
         if (player.duration) player.seek(Math.min(player.duration, player.getCurrentTime() + SEEK_STEP_SECONDS));
@@ -159,24 +197,53 @@ export default function MusicPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The browser killed the page while it was playing in the background (the
+  // track and position are restored, paused). Say so until playback resumes.
+  const { interrupted, dismissInterrupted } = player;
+  useEffect(() => {
+    if (player.isPlaying) dismissInterrupted();
+  }, [player.isPlaying, dismissInterrupted]);
+
+  // Page lifecycle in the playback log: whether the browser hid, froze or
+  // discarded (and reloaded) the page is what background playback hinges on.
+  useEffect(() => {
+    logPlayback("mount", document.wasDiscarded ? "page was discarded and reloaded" : "");
+    const onVisibility = () => logPlayback("page", document.visibilityState);
+    const onLifecycle = (e) => logPlayback("page", e.type);
+    document.addEventListener("visibilitychange", onVisibility);
+    for (const type of ["freeze", "resume"]) document.addEventListener(type, onLifecycle);
+    for (const type of ["pagehide", "pageshow"]) window.addEventListener(type, onLifecycle);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      for (const type of ["freeze", "resume"]) document.removeEventListener(type, onLifecycle);
+      for (const type of ["pagehide", "pageshow"]) window.removeEventListener(type, onLifecycle);
+    };
+  }, []);
+
   // The shared AudioContext singleton is torn down only when the whole tool
   // unmounts (user navigates away), not when Visualizer itself remounts on tab switches.
   useEffect(() => closeAudioGraph, []);
+
+  // Starts a new queue and plays `startId` right away, inside the click.
+  const startQueue = (ids, startId) => {
+    const track = tracksById.get(startId);
+    if (!track) return;
+    shuffleQueue.setQueue(ids, startId);
+    player.load(track, { autoplay: true });
+  };
 
   const handlePlayTrack = (trackId) => {
     if (trackId === shuffleQueue.currentId) {
       player.togglePlay();
       return;
     }
-    shuffleQueue.setQueue(
-      library.tracks.map((t) => t.id),
-      trackId
-    );
+    startQueue(library.tracks.map((t) => t.id), trackId);
   };
 
   const handleDeleteTrack = async (trackId) => {
-    if (trackId === shuffleQueue.currentId) player.pause();
     await dbDeleteTrack(trackId);
+    // Deleting the current track unloads it (the player follows the queue).
+    shuffleQueue.remove(trackId);
     dispatch({ type: "DELETE_TRACK", id: trackId });
   };
 
@@ -239,7 +306,7 @@ export default function MusicPlayer() {
     const trackIdSet = new Set(library.tracks.map((t) => t.id));
     const validIds = playlist.trackIds.filter((id) => trackIdSet.has(id));
     if (validIds.length === 0) return;
-    shuffleQueue.setQueue(validIds, validIds[0]);
+    startQueue(validIds, validIds[0]);
   };
 
   const saveAlbum = async (album) => {
@@ -315,7 +382,7 @@ export default function MusicPlayer() {
     const trackIdSet = new Set(library.tracks.map((t) => t.id));
     const validIds = album.trackIds.filter((id) => trackIdSet.has(id));
     if (validIds.length === 0) return;
-    shuffleQueue.setQueue(validIds, validIds[0]);
+    startQueue(validIds, validIds[0]);
   };
 
   return (
@@ -334,6 +401,9 @@ export default function MusicPlayer() {
         <UploadButton existingTracks={library.tracks} onTrackAdded={handleTrackAdded} onError={(msg) => setStatus({ msg, type: "err" })} />
       </div>
 
+      {interrupted && !status && (
+        <StatusBar msg={`Playback was interrupted: the browser closed this page in the background. Press ▶ to continue from ${formatTime(interrupted.position)}.`} />
+      )}
       {status && <StatusBar msg={status.msg} type={status.type} />}
       {library.error && <StatusBar msg={library.error} type="err" />}
 
@@ -385,8 +455,8 @@ export default function MusicPlayer() {
         duration={player.duration}
         onTogglePlay={player.togglePlay}
         onSeek={player.seek}
-        onNext={goNext}
-        onPrevious={shuffleQueue.previous}
+        onNext={() => goNext()}
+        onPrevious={goPrevious}
         shuffle={shuffleQueue.shuffle}
         onToggleShuffle={shuffleQueue.toggleShuffle}
         repeatMode={repeatMode}
@@ -395,13 +465,15 @@ export default function MusicPlayer() {
         onVolumeChange={player.setVolume}
       />
 
+      {showPlaybackLog && <PlaybackLog />}
+
       {!onScreen && currentTrack && (
         <MiniPlayer
           track={currentTrack}
           isPlaying={player.isPlaying}
           onTogglePlay={player.togglePlay}
-          onNext={goNext}
-          onPrevious={shuffleQueue.previous}
+          onNext={() => goNext()}
+          onPrevious={goPrevious}
           onOpen={() => navigate("/toolz/music_player")}
           // Unmounting the instance pauses, saves position and closes the audio graph.
           onClose={releaseInstance}

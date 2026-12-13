@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { logPlayback } from "../playbackLog";
 
 const SEEK_STEP_SECONDS = 10;
 
@@ -33,7 +34,11 @@ export function useMediaSession({ track, coverBlob, isPlaying, audioRef, getCurr
       seekforward: (e) => seekTo(latest.current.getCurrentTime() + (e.seekOffset || SEEK_STEP_SECONDS)),
     };
     for (const [action, fn] of Object.entries(handlers)) {
-      try { ms.setActionHandler(action, fn); } catch { /* action unsupported by this browser */ }
+      const logged = (e) => {
+        logPlayback("session-action", action);
+        fn(e);
+      };
+      try { ms.setActionHandler(action, logged); } catch { /* action unsupported by this browser */ }
     }
     return () => {
       for (const action of Object.keys(handlers)) {

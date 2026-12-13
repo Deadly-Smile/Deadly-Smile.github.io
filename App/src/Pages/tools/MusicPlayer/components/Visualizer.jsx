@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useVisualizer } from "../hooks/useVisualizer";
+import { useVisualizer, visualizerSupported } from "../hooks/useVisualizer";
 import { usePersistentState } from "../../../../Utils/usePersistentState";
 import styles from "../MusicPlayer.module.css";
 
@@ -7,7 +7,18 @@ import styles from "../MusicPlayer.module.css";
 export default function Visualizer({ audioRef, isPlaying, visible = true }) {
   const canvasRef = useRef(null);
   const [enabled, setEnabled] = usePersistentState("tool:music_player:visualizer", true);
-  useVisualizer(audioRef, canvasRef, isPlaying, visible, enabled);
+  const supported = visualizerSupported();
+  useVisualizer(audioRef, canvasRef, isPlaying, visible, enabled && supported);
+
+  if (!supported) {
+    // Mobile browser without captureStream(): the only way to analyse audio
+    // would route it through Web Audio, which stops when the screen locks.
+    return (
+      <div className={`${styles.visualizerWrap} ${styles.visualizerOff}`}>
+        <span>Visualizer unavailable in this browser — it would stop playback when the screen locks</span>
+      </div>
+    );
+  }
 
   return (
     <div

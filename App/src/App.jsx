@@ -1,10 +1,14 @@
+import { Suspense } from "react";
 import { matchRoute, useLocation } from "./Utils/router";
 import { Redirect } from "./Utils/Link";
+import { lazyLoad } from "./Utils/lazyLoad";
 import Home from "./Pages/Home";
-import WhiteBoard from "./Pages/WhiteBoard";
-import Projects from "./Pages/Projects";
-import Toolz from "./Pages/Toolz";
-import Games from "./Pages/Games";
+
+// Home is the landing page and stays in the main bundle; the rest load on demand.
+const WhiteBoard = lazyLoad(() => import("./Pages/WhiteBoard"));
+const Projects = lazyLoad(() => import("./Pages/Projects"));
+const Toolz = lazyLoad(() => import("./Pages/Toolz"));
+const Games = lazyLoad(() => import("./Pages/Games"));
 
 // First match wins. /toolz and /toolz/:toolId render the same <Toolz> element
 // type in the same position, so switching tools keeps the page (sidebar,
@@ -41,7 +45,7 @@ const App = () => {
 
   for (const route of ROUTES) {
     const params = matchRoute(route.path, pathname);
-    if (params) return <section>{route.render(params)}</section>;
+    if (params) return <section><Suspense fallback={null}>{route.render(params)}</Suspense></section>;
   }
   return <Redirect to="/" />;
 };
