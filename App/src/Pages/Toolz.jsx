@@ -1,38 +1,41 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
+import { lazyLoad } from "../Utils/lazyLoad";
 import { navigate, useSearchParams, useDocumentTitle } from "../Utils/router";
 import { Link, Redirect } from "../Utils/Link";
 import { KeepAliveSlot } from "../Utils/KeepAlive";
 import "../toolkit.css";
 
-import JsonTool        from "./tools/JsonTool";
-import RegexTool       from "./tools/RegexTool";
-import Base64Tool      from "./tools/Base64Tool";
-import HashTool        from "./tools/HashTool";
-import ColorTool       from "./tools/ColorTool";
-import DiffTool        from "./tools/DiffTool";
-import WordTool        from "./tools/WordTool";
-import HtmlPreviewerTool from "./tools/HtmlPreviewerTool";
-import CodeRunnerTool  from "./tools/CodeRunnerTool";
-import HttpTool        from "./tools/HttpTool";
-import NotesTool       from "./tools/NotesTool";
-import Magic8BallTool  from "./tools/Magic8BallTool";
-import CalculatorTool  from "./tools/CalculatorTool";
-import JWTTool         from "./tools/JWTTool";
-import TextExtractor   from "./tools/TextExtractor";
-import P2PChat         from "./tools/Chat/Chat";
-import CronExpressionParser from "./tools/CronExpressionParser";
-import TimestampConverter from "./tools/TimestampConverter";
-import QRCodeGenerator from "./tools/QRCodeGenerator";
-import CSVTSVConverter from "./tools/CSVTSVConverter";
-import PasswordGenerator from "./tools/PasswordGenerator";
-import ImageEditorTool from "./tools/ImageEditor";
-import CSVEditor       from "./tools/CSVEditor/CSVEditor";
-import PracticeTool    from "./tools/PracticeTool";
 import Footer from "./components/Footer";
-import InputDeviceChecker from "./tools/InputDeviceChecker";
-import MusicPlayer from "./tools/MusicPlayer";
-import QuestionBank from "./tools/QuestionBank/QuestionBank";
 import ToolGroupSettings, { DEFAULT_GROUPS, DEFAULT_ASSIGNMENTS } from "./components/ToolGroupSettings";
+
+// Tools are code-split: opening one downloads only that tool.
+const JsonTool = lazyLoad(() => import("./tools/JsonTool"));
+const RegexTool = lazyLoad(() => import("./tools/RegexTool"));
+const Base64Tool = lazyLoad(() => import("./tools/Base64Tool"));
+const HashTool = lazyLoad(() => import("./tools/HashTool"));
+const ColorTool = lazyLoad(() => import("./tools/ColorTool"));
+const DiffTool = lazyLoad(() => import("./tools/DiffTool"));
+const WordTool = lazyLoad(() => import("./tools/WordTool"));
+const HtmlPreviewerTool = lazyLoad(() => import("./tools/HtmlPreviewerTool"));
+const CodeRunnerTool = lazyLoad(() => import("./tools/CodeRunnerTool"));
+const HttpTool = lazyLoad(() => import("./tools/HttpTool"));
+const NotesTool = lazyLoad(() => import("./tools/NotesTool"));
+const Magic8BallTool = lazyLoad(() => import("./tools/Magic8BallTool"));
+const CalculatorTool = lazyLoad(() => import("./tools/CalculatorTool"));
+const JWTTool = lazyLoad(() => import("./tools/JWTTool"));
+const TextExtractor = lazyLoad(() => import("./tools/TextExtractor"));
+const P2PChat = lazyLoad(() => import("./tools/Chat/Chat"));
+const CronExpressionParser = lazyLoad(() => import("./tools/CronExpressionParser"));
+const TimestampConverter = lazyLoad(() => import("./tools/TimestampConverter"));
+const QRCodeGenerator = lazyLoad(() => import("./tools/QRCodeGenerator"));
+const CSVTSVConverter = lazyLoad(() => import("./tools/CSVTSVConverter"));
+const PasswordGenerator = lazyLoad(() => import("./tools/PasswordGenerator"));
+const ImageEditorTool = lazyLoad(() => import("./tools/ImageEditor"));
+const CSVEditor = lazyLoad(() => import("./tools/CSVEditor/CSVEditor"));
+const PracticeTool = lazyLoad(() => import("./tools/PracticeTool"));
+const InputDeviceChecker = lazyLoad(() => import("./tools/InputDeviceChecker"));
+const MusicPlayer = lazyLoad(() => import("./tools/MusicPlayer"));
+const QuestionBank = lazyLoad(() => import("./tools/QuestionBank/QuestionBank"));
 
 const ALL_TOOLS = [
   { id: "magic",  label: "Oracle",      icon: "🔮", component: Magic8BallTool     },
@@ -123,6 +126,10 @@ const MenuIcon = () => (
        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M3 6h18M3 12h18M3 18h18"/>
   </svg>
+);
+
+const ToolLoading = () => (
+  <p style={{ color: "var(--tk-text-dim)", fontSize: "0.85rem" }}>Loading…</p>
 );
 
 // ─── Sidebar (drawer) ─────────────────────────────────────────────────────────
@@ -341,7 +348,9 @@ const Toolz = ({ embedded = false, toolId = null }) => {
             Utils/KeepAlive.jsx), so they keep running after switching away. */}
         {activeEntry?.keepAlive
           ? <KeepAliveSlot key={active} id={`tool:${active}`} element={<ActiveTool />} />
-          : ActiveTool ? <ActiveTool key={active} /> : <ToolLauncher config={config} onPick={pickTool} />}
+          : ActiveTool
+            ? <Suspense key={active} fallback={<ToolLoading />}><ActiveTool /></Suspense>
+            : <ToolLauncher config={config} onPick={pickTool} />}
       </div>
     </main>
   );

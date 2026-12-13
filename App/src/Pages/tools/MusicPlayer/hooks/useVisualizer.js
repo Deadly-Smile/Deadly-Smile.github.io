@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Module-level singleton: ONE AudioContext/AnalyserNode reused across the whole
 // tool, since createMediaElementSource() can only ever be called once per
@@ -13,8 +13,35 @@ import { useEffect, useRef } from "react";
 // - "element" (Firefox/Safari, no unprefixed captureStream):
 //   createMediaElementSource() reroutes the element's output through the
 //   AudioContext. Playback then depends on the context running, which mobile
-//   browsers suspend in the background — acceptable for desktop.
+//   browsers suspend in the background (screen off → silence), so this mode
+//   is used on desktop only; see visualizerSupported().
 let graph = null;
+
+function isMobileDevice() {
+  if (typeof navigator === "undefined") return false;
+  if (typeof navigator.userAgentData?.mobile === "boolean") return navigator.userAgentData.mobile;
+  return /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent)
+    // iPadOS reports itself as a Mac.
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+// Whether the visualizer can run without putting playback at risk: either the
+// element can be tapped with captureStream(), or this is a desktop browser
+// where routing audio through the AudioContext is safe.
+export function visualizerSupported() {
+  if (typeof HTMLMediaElement === "undefined") return false;
+  return typeof HTMLMediaElement.prototype.captureStream === "function" || !isMobileDevice();
+}
+
+function usePageVisible() {
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
 
 function connectStreamSource(g) {
   const tracks = g.stream.getAudioTracks();
@@ -121,18 +148,23 @@ export function logBands(barCount, binCount, minBin = 1) {
   return bands;
 }
 
-// `visible` gates the draw loop. In "element" mode the AudioContext must still
+// `visible` (the tool is on screen) and page visibility (screen on, tab in
+// front) gate the draw loop. In "element" mode the AudioContext must still
 // follow isPlaying while hidden: audio is routed through it, so leaving it
 // suspended would silence playback started from the mini-player. In "stream"
-// mode it only feeds the analyser, so it is suspended while hidden.
+// mode it only feeds the analyser, so it is suspended while hidden — with the
+// phone locked it costs nothing.
+// isPlaying stays true across track changes (see useAudioPlayer), so the
+// context isn't suspended and re-resumed, without a user gesture, between tracks.
 // `enabled: false` (visualizer switched off) behaves like hidden, and never
 // builds the audio graph at all if it doesn't exist yet — playback then stays
 // plain native <audio>.
 export function useVisualizer(audioRef, canvasRef, isPlaying, visible = true, enabled = true) {
   const timerRef = useRef(null);
+  const pageVisible = usePageVisible();
 
   useEffect(() => {
-    const active = visible && enabled;
+    const active = visible && enabled && pageVisible;
     if (!isPlaying) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -144,7 +176,7 @@ export function useVisualizer(audioRef, canvasRef, isPlaying, visible = true, en
 
     const audio = audioRef.current;
     if (!audio) return;
-    if (!active && !graph) return;
+    if (!graph && (!active || !visualizerSupported())) return;
 
     // AudioContext creation is user-gesture-gated: this effect only runs once
     // isPlaying flips true, i.e. after a Play click, satisfying autoplay policy.
@@ -232,5 +264,5 @@ export function useVisualizer(audioRef, canvasRef, isPlaying, visible = true, en
       clearInterval(timerRef.current);
       timerRef.current = null;
     };
-  }, [isPlaying, visible, enabled, audioRef, canvasRef]);
+  }, [isPlaying, visible, enabled, pageVisible, audioRef, canvasRef]);
 }

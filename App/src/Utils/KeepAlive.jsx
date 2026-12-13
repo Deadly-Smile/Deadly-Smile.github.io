@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Suspense, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "./router";
 
@@ -99,7 +99,8 @@ export function KeepAliveProvider({ children }) {
       {[...instances].map(([id, { element, host }]) =>
         createPortal(
           <InstanceContext.Provider key={id} value={{ active: activeIds.has(id), release: () => release(id) }}>
-            {element}
+            {/* Instances may be code-split (lazy) components. */}
+            <Suspense fallback={null}>{element}</Suspense>
           </InstanceContext.Provider>,
           host,
           id
